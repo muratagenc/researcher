@@ -107,8 +107,9 @@ def parse_xml_untrusted(xml_text: str) -> ET.Element:
 
 
 def arxiv(cache: Cache, query: str, *, n: int = 10) -> list:
-    terms = " AND ".join(f"all:{urllib.parse.quote(t)}" for t in re.findall(r"[A-Za-z0-9\-]+", query)[:8])
-    url = f"{ARXIV}?search_query={terms}&sortBy=submittedDate&sortOrder=descending&max_results={n}"
+    terms = " AND ".join(f"all:{t}" for t in re.findall(r"[A-Za-z0-9\-]+", query)[:5])
+    url = ARXIV + "?" + urllib.parse.urlencode({"search_query": terms, "sortBy": "submittedDate",
+                                                "sortOrder": "descending", "max_results": str(n)})
     root = parse_xml_untrusted(cache.get(url))
     out = []
     for e in root.findall(f"{ATOM}entry"):
