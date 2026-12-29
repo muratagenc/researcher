@@ -1,0 +1,6 @@
+logs/
+state/
+__pycache__/
+*.bak*
+runs/
+*.err

@@ -1,0 +1,26 @@
+{
+ "next_id": 3,
+ "stories": [
+  {
+   "id": 1,
+   "title": "Write down what the project must do (README)",
+   "points": 1,
+   "tags": [],
+   "status": "backlog",
+   "created": "2026-12-29",
+   "done": null,
+   "sprint": null
+  },
+  {
+   "id": 2,
+   "title": "First working version of `run`",
+   "points": 3,
+   "tags": [],
+   "status": "backlog",
+   "created": "2026-12-29",
+   "done": null,
+   "sprint": null
+  }
+ ],
+ "sprints": []
+}

@@ -1,0 +1,159 @@
+"""Calling the debate team: text in, one fenced JSON block out, checked against a schema, one retry.
+
+The team is any command-line debate room that accepts `<folder> --ask @brief --rounds N --consensus --json` and
+prints a JSON result with a "consensus" field (dtv-style). Which command: config `team_cmd`, else the environment
+variable RESEARCHER_TEAM_CMD, else a local adapter (sharedlib.team.latest(), present only on the author's machine).
+The team stays text-only: every call runs in its own empty folder, and the researcher never uses files the team
+writes there. Brainstorm mode is used when the team's --help offers it (feature detection), else debate.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import time
+from pathlib import Path
+
+NO_TEAM_EXIT = 3
+
+
+class TeamError(RuntimeError):
+    pass
+
+
+class NoTeam(TeamError):
+    """Only local models reachable: the run stops, it never answers with local models alone."""
+
+
+class Budget:
+    """Counts team calls and wall time for the whole run; a step asks before each call."""
+
+    def __init__(self, max_calls: int, hours: float, start: float | None = None):
+        self.max_calls, self.seconds = max_calls, hours * 3600
+        self.calls, self.start = 0, start if start is not None else time.time()
+
+    def left_s(self) -> float:
+        return self.seconds - (time.time() - self.start)
+
+    def check(self) -> None:
+        if self.calls >= self.max_calls:
+            raise TeamError(f"team call budget used up ({self.max_calls} calls)")
+        if self.left_s() <= 60:
+            raise TeamError("time budget used up")
+
+
+def resolve_cmd(cfg: dict) -> list:
+    if cfg.get("team_cmd"):
+        c = cfg["team_cmd"]
+        return list(c) if isinstance(c, list) else shlex.split(c)
+    if os.environ.get("RESEARCHER_TEAM_CMD"):
+        return shlex.split(os.environ["RESEARCHER_TEAM_CMD"])
+    try:                                           # local adapter (not part of the open-source core)
+        from sharedlib import team as house_team   # type: ignore
+        cmd = house_team.latest()
+        if cmd:
+            return cmd
+    except ImportError:
+        pass
+    raise TeamError("no team command: set team_cmd in the config or RESEARCHER_TEAM_CMD")
+
+
+def features(cmd: list, run=subprocess.run) -> dict:
+    try:
+        h = run(cmd + ["--help"], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        h = ""
+    return {"brainstorm": "--brainstorm" in h, "version": " ".join(Path(c).name for c in cmd[-1:])}
+
+
+FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
+
+
+def extract_json(text: str) -> dict:
+    """The LAST fenced JSON object in the text (a moderator may quote members' blocks before its own)."""
+    blocks = FENCE.findall(text or "")
+    if not blocks:
+        raise ValueError("no fenced ```json block found")
+    try:
+        v = json.loads(blocks[-1])
+    except json.JSONDecodeError as e:
+        raise ValueError(f"the json block does not parse: {e}") from None
+    if not isinstance(v, dict):
+        raise ValueError("the json block is not an object")
+    return v
+
+
+def validate(v, schema, path: str = "$") -> list:
+    """Tiny schema check: {"type": ..., "required": [...], "properties": {...}, "items": {...}, "enum": [...],
+    "minItems": n}. Returns a list of problems (empty = valid)."""
+    t = schema.get("type")
+    kinds = {"object": dict, "array": list, "string": str, "boolean": bool}
+    if t == "number":
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return [f"{path}: expected a number"]
+    elif t in kinds and not isinstance(v, kinds[t]):
+        return [f"{path}: expected {t}"]
+    errs = []
+    if "enum" in schema and v not in schema["enum"]:
+        errs.append(f"{path}: must be one of {schema['enum']}")
+    if t == "object":
+        for k in schema.get("required", []):
+            if k not in v:
+                errs.append(f"{path}.{k}: missing")
+        for k, sub in (schema.get("properties") or {}).items():
+            if k in v:
+                errs += validate(v[k], sub, f"{path}.{k}")
+    if t == "array":
+        if len(v) < schema.get("minItems", 0):
+            errs.append(f"{path}: needs at least {schema['minItems']} items")
+        for i, x in enumerate(v):
+            errs += validate(x, schema.get("items") or {}, f"{path}[{i}]")
+    return errs
+
+
+def call(cmd: list, brief: str, workdir: Path, *, rounds: int = 1, brainstorm: bool = False,
+         timeout: float = 5400, run=subprocess.run) -> dict:
+    """One team run. Returns the team's JSON result (consensus text in "consensus")."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    (workdir / "BRIEF.md").write_text(brief)
+    args = cmd + [str(workdir), "--ask", "@" + str(workdir / "BRIEF.md"), "--json"]
+    args += ["--brainstorm", "--rounds", str(max(3, rounds))] if brainstorm else ["--rounds", str(rounds), "--consensus"]
+    try:
+        p = run(args, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise TeamError(f"team call timed out after {timeout:.0f}s") from None
+    if p.returncode == NO_TEAM_EXIT or "NO TEAM" in (p.stdout or "")[-2000:]:
+        raise NoTeam("the debate team could not form (NO TEAM)")
+    try:
+        res = json.loads(p.stdout[p.stdout.find("{"):] if "{" in p.stdout else "")
+    except json.JSONDecodeError:
+        raise TeamError(f"team gave no JSON result (exit {p.returncode}): {(p.stderr or p.stdout)[-400:]}") from None
+    (workdir / "result.json").write_text(json.dumps(res, indent=1))
+    return res
+
+
+def ask(cmd: list, brief: str, schema: dict, workdir: Path, budget: Budget, *, rounds: int = 1,
+        brainstorm: bool = False, run=subprocess.run, log=print) -> tuple[dict, str]:
+    """Ask the team for one JSON block matching `schema`. One retry with the problems listed; then TeamError."""
+    tail = ("\n\nANSWER FORMAT: the final consensus must end with exactly ONE fenced block ```json ... ``` that "
+            "matches this schema (no comments inside the JSON):\n" + json.dumps(schema, indent=1))
+    problems: list = []
+    for attempt in (1, 2):
+        budget.check()
+        budget.calls += 1
+        extra = ("" if attempt == 1 else "\n\nYOUR LAST ANSWER COULD NOT BE USED: " + "; ".join(problems[:8])
+                 + ". Answer again with one valid ```json block.")
+        res = call(cmd, brief + tail + extra, workdir / f"try{attempt}", rounds=rounds, brainstorm=brainstorm and attempt == 1,
+                   timeout=max(300, min(5400, budget.left_s() - 60)), run=run)
+        text = res.get("consensus") or ""
+        try:
+            v = extract_json(text)
+            problems = validate(v, schema)
+        except ValueError as e:
+            problems = [str(e)]
+        if not problems:
+            return v, text
+        log(f"  team answer attempt {attempt} not usable: {'; '.join(problems[:4])}")
+    raise TeamError("team answer not usable after a retry: " + "; ".join(problems[:8]))

@@ -1,0 +1,13 @@
+{
+  "_note": "researcher settings (public defaults). Local overrides: ~/.config/researcher/config.json (team_cmd, notify_cmd).",
+  "budget_hours": 4,
+  "max_team_calls": 14,
+  "rounds": 1,
+  "years": 3,
+  "novelty_years": 10,
+  "max_sources": 40,
+  "pack_bytes": 30000,
+  "calib_tol": 0.10,
+  "model_timeout_s": 900,
+  "use_brainstorm": true
+}
