@@ -137,6 +137,53 @@ def validate(v, schema, path: str = "$") -> list:
     return errs
 
 
+def _leaves(v, path=""):
+    if isinstance(v, dict):
+        for k, x in v.items():
+            yield from _leaves(x, f"{path}.{k}")
+    elif isinstance(v, list):
+        for i, x in enumerate(v):
+            yield from _leaves(x, f"{path}[{i}]")
+    else:
+        yield path, v
+
+
+def _same(a, b) -> bool:
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return abs(a - b) <= 0.02 * max(abs(a), abs(b), 1e-9)
+    return " ".join(str(a).lower().split()) == " ".join(str(b).lower().split())
+
+
+def agreement(x: dict, y: dict) -> float:
+    """Share of leaf values (by path) that two answers have in common."""
+    lx, ly = dict(_leaves(x)), dict(_leaves(y))
+    keys = set(lx) | set(ly)
+    return sum(1 for k in keys if k in lx and k in ly and _same(lx[k], ly[k])) / max(1, len(keys))
+
+
+def member_fallback(res: dict, schema: dict) -> tuple[dict, str] | None:
+    """When the moderator's consensus has no usable JSON: the members' own valid answers (from the result's
+    transcript entries); returns the MEDOID (the answer that agrees most with the others) and its speaker.
+    One whole answer is taken, never a mix, so its fields stay consistent with each other. Needs >= 2 answers."""
+    valid = []
+    for e in res.get("entries") or []:
+        if e.get("kind") != "msg" or e.get("human"):
+            continue
+        try:
+            v = extract_json(e.get("text") or "")
+        except ValueError:
+            continue
+        if not validate(v, schema):
+            valid.append((e.get("speaker") or "?", v))
+    if len(valid) < 2:
+        return None
+    score = [(sum(agreement(v, w) for j, (_, w) in enumerate(valid) if j != i), i) for i, (_, v) in enumerate(valid)]
+    best = max(score)[1]
+    return valid[best][1], f"{valid[best][0]} (medoid of {len(valid)} member answers; the consensus had no JSON)"
+
+
 def call(cmd: list, brief: str, workdir: Path, *, rounds: int = 1, brainstorm: bool = False,
          timeout: float = 5400, run=subprocess.run) -> dict:
     """One team run. Returns the team's JSON result (consensus text in "consensus")."""
@@ -183,5 +230,9 @@ def ask(cmd: list, brief: str, schema: dict, workdir: Path, budget: Budget, *, r
             problems = [str(e)]
         if not problems:
             return v, text
+        fb = member_fallback(res, schema)
+        if fb is not None:
+            log(f"  consensus not usable ({'; '.join(problems[:2])}); using member answer {fb[1]}")
+            return fb[0], text + f"\n\n[researcher: JSON taken from {fb[1]}]"
         log(f"  team answer attempt {attempt} not usable: {'; '.join(problems[:4])}")
     raise TeamError("team answer not usable after a retry: " + "; ".join(problems[:8]))

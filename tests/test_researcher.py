@@ -116,6 +116,25 @@ class Team(unittest.TestCase):
         text = 'Synthesis... final: {"metric": "PCE", "nested": {"a": "}"}} done'
         self.assertEqual(team.extract_json(text), {"metric": "PCE", "nested": {"a": "}"}})
 
+    def test_member_medoid_when_consensus_has_no_json(self):
+        """live run 2026-12-29: 9 members answered with valid JSON; the moderator's consensus had none."""
+        p1 = ANSWERS["plan"]
+        p2 = p1 | {"queries": ["x", "y"]}
+        p3 = p1 | {"metric": "other", "queries": ["q", "r"]}
+        entries = [{"speaker": "Lead", "kind": "msg", "human": True, "text": "```json\n" + json.dumps(p1) + "\n```"},
+                   {"speaker": "a", "kind": "msg", "text": "```json\n" + json.dumps(p2) + "\n```"},
+                   {"speaker": "b", "kind": "msg", "text": "```json\n" + json.dumps(p1) + "\n```"},
+                   {"speaker": "c", "kind": "msg", "text": "```json\n" + json.dumps(p3) + "\n```"},
+                   {"speaker": "d", "kind": "msg", "text": "no json"},
+                   {"speaker": "m", "kind": "consensus", "text": "Questions for the user: ..."}]
+        run = lambda a, **k: types.SimpleNamespace(returncode=0, stdout=json.dumps(
+            {"consensus": "Questions for the user", "entries": entries}), stderr="") if a[-1] != "--help" else None
+        b = team.Budget(5, 1)
+        v, text = team.ask(["dtvX"], "brief", pipeline.PLAN, Path(tempfile.mkdtemp()), b, run=run, log=lambda *a: None)
+        self.assertEqual(v, p1)                      # b agrees most with a and c
+        self.assertIn("medoid of 3", text)
+        self.assertEqual(b.calls, 1)                 # no retry needed
+
     def test_retry_then_fail(self):
         d = Path(tempfile.mkdtemp())
         ft = FakeTeam(bad_first={"plan"})
