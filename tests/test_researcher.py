@@ -112,6 +112,10 @@ class Team(unittest.TestCase):
         self.assertEqual(team.validate(ANSWERS["plan"], pipeline.PLAN), [])
         self.assertTrue(team.validate({"value": True}, {"type": "object", "properties": {"value": {"type": "number"}}}))
 
+    def test_unfenced_json_is_accepted(self):
+        text = 'Synthesis... final: {"metric": "PCE", "nested": {"a": "}"}} done'
+        self.assertEqual(team.extract_json(text), {"metric": "PCE", "nested": {"a": "}"}})
+
     def test_retry_then_fail(self):
         d = Path(tempfile.mkdtemp())
         ft = FakeTeam(bad_first={"plan"})

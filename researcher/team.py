@@ -71,11 +71,35 @@ def features(cmd: list, run=subprocess.run) -> dict:
 FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
 
 
+def _bare_objects(text: str) -> list:
+    """Top-level {...} spans that parse as JSON objects (a moderator sometimes drops the fence)."""
+    out, depth, start, in_str, esc = [], 0, None, False, False
+    for i, ch in enumerate(text):
+        if in_str:
+            esc = (ch == "\\" and not esc)
+            if ch == '"' and not esc:
+                in_str = False
+            continue
+        if ch == '"' and depth:
+            in_str = True
+        elif ch == "{":
+            depth, start = depth + 1, (i if depth == 0 else start)
+        elif ch == "}" and depth:
+            depth -= 1
+            if depth == 0:
+                try:
+                    if isinstance(json.loads(text[start:i + 1]), dict):
+                        out.append(text[start:i + 1])
+                except json.JSONDecodeError:
+                    pass
+    return out
+
+
 def extract_json(text: str) -> dict:
     """The LAST fenced JSON object in the text (a moderator may quote members' blocks before its own)."""
-    blocks = FENCE.findall(text or "")
+    blocks = FENCE.findall(text or "") or _bare_objects(text or "")
     if not blocks:
-        raise ValueError("no fenced ```json block found")
+        raise ValueError("no ```json block (and no JSON object) found")
     try:
         v = json.loads(blocks[-1])
     except json.JSONDecodeError as e:
@@ -137,15 +161,19 @@ def call(cmd: list, brief: str, workdir: Path, *, rounds: int = 1, brainstorm: b
 def ask(cmd: list, brief: str, schema: dict, workdir: Path, budget: Budget, *, rounds: int = 1,
         brainstorm: bool = False, run=subprocess.run, log=print) -> tuple[dict, str]:
     """Ask the team for one JSON block matching `schema`. One retry with the problems listed; then TeamError."""
-    tail = ("\n\nANSWER FORMAT: the final consensus must end with exactly ONE fenced block ```json ... ``` that "
-            "matches this schema (no comments inside the JSON):\n" + json.dumps(schema, indent=1))
+    fmt = ("ANSWER FORMAT (required; a program reads it): the moderator's final consensus must END with exactly ONE "
+           "fenced block ```json ... ``` matching the schema below (no comments inside the JSON). Decide open "
+           "questions yourselves and state the assumption in the JSON or the prose; do NOT end with questions for the "
+           "lead: nobody will answer them.")
+    head = "=== " + fmt + " ===\n\n"
+    tail = "\n\n" + fmt + "\nSchema:\n" + json.dumps(schema, indent=1)
     problems: list = []
     for attempt in (1, 2):
         budget.check()
         budget.calls += 1
         extra = ("" if attempt == 1 else "\n\nYOUR LAST ANSWER COULD NOT BE USED: " + "; ".join(problems[:8])
                  + ". Answer again with one valid ```json block.")
-        res = call(cmd, brief + tail + extra, workdir / f"try{attempt}", rounds=rounds, brainstorm=brainstorm and attempt == 1,
+        res = call(cmd, head + brief + tail + extra, workdir / f"try{attempt}", rounds=rounds, brainstorm=brainstorm and attempt == 1,
                    timeout=max(300, min(5400, budget.left_s() - 60)), run=run)
         text = res.get("consensus") or ""
         try:
